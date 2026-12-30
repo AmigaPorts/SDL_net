@@ -51,8 +51,14 @@ include(CMakeDependentOption)
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 
-option(CMAKE_POSITION_INDEPENDENT_CODE "Build static libraries with -fPIC" ON)
-option(BUILD_SHARED_LIBS "Build the library as a shared library" ON)
+set(SDL2NET_SHARED_DEFAULT ON)
+if(CMAKE_SYSTEM_NAME MATCHES "^(WarpOS|AmigaOS3)" OR
+        (CMAKE_SYSTEM_NAME MATCHES "^Amiga(OS)?$" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^m68"))
+    set(SDL2NET_SHARED_DEFAULT OFF)
+endif()
+
+option(CMAKE_POSITION_INDEPENDENT_CODE "Build static libraries with -fPIC" ${SDL2NET_SHARED_DEFAULT})
+option(BUILD_SHARED_LIBS "Build the library as a shared library" ${SDL2NET_SHARED_DEFAULT})
 
 cmake_dependent_option(SDL2NET_INSTALL "Enable SDL2_net install target" ${SDL2NET_ROOTPROJECT} ${sdl2net_install_enableable} OFF)
 
@@ -112,6 +118,29 @@ if(WIN32)
     if(MINGW)
       target_link_options(SDL2_net PRIVATE -static-libgcc)
     endif()
+endif()
+if(CMAKE_SYSTEM_NAME MATCHES "^WarpOS")
+    find_program(SDL2NET_M68K_C_COMPILER m68k-amigaos-gcc
+        HINTS "$ENV{AMIGA_TOOLCHAIN_BIN}" /opt/m68k-amigaos/bin)
+    if(NOT SDL2NET_M68K_C_COMPILER)
+        message(FATAL_ERROR "m68k-amigaos-gcc is required for the 68k part of the WarpOS build")
+    endif()
+    set(SDL2NET_68K_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/68k/SDLnet_wos_68k.o")
+    add_custom_command(
+        OUTPUT "${SDL2NET_68K_OBJECT}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/68k"
+        COMMAND "${SDL2NET_M68K_C_COMPILER}" -std=gnu99 -O2 -m68020 -mcrt=nix20
+                -fno-leading-underscore -Wall -Wextra -DWARPUP
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/src/SDLnet_wos_68k.c" -o "${SDL2NET_68K_OBJECT}"
+        DEPENDS src/SDLnet_wos_68k.c src/SDLnet_wos.h
+        VERBATIM
+    )
+    target_sources(SDL2_net PRIVATE src/SDLnet_wos.c)
+    set_property(SOURCE src/SDLnet_wos.c APPEND PROPERTY OBJECT_DEPENDS "${SDL2NET_68K_OBJECT}")
+    add_custom_command(TARGET SDL2_net POST_BUILD
+        COMMAND "${CMAKE_AR}" rs "$<TARGET_FILE:SDL2_net>" "${SDL2NET_68K_OBJECT}"
+        VERBATIM
+    )
 endif()
 set_target_properties(SDL2_net PROPERTIES
     DEFINE_SYMBOL DLL_EXPORT
