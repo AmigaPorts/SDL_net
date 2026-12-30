@@ -21,6 +21,9 @@
 */
 
 #include "SDLnetsys.h"
+#if defined(WARPUP)
+#include "SDLnet_wos_ppc.h"
+#endif
 #include "SDL_net.h"
 
 #ifdef WITHOUT_SDL
@@ -63,7 +66,12 @@ const SDLNet_version *SDLNet_Linked_Version(void)
 */
 static int SDLNet_started = 0;
 
-#ifndef __USE_W32_SOCKETS
+#ifdef SDLNET_AMIGAOS
+struct Library *SocketBase = NULL;
+static int amiga_socket_errno = 0;
+#endif
+
+#if !defined(__USE_W32_SOCKETS) && !defined(SDLNET_AMIGAOS)
 #include <signal.h>
 #endif
 
@@ -71,7 +79,9 @@ static int SDLNet_started = 0;
 
 int SDLNet_GetLastError(void)
 {
-    #if defined(__OS2__) && !defined(__EMX__)
+    #if defined(SDLNET_AMIGAOS)
+    return amiga_socket_errno;
+    #elif defined(__OS2__) && !defined(__EMX__)
     return sock_errno();
     #else
     return errno;
@@ -80,7 +90,9 @@ int SDLNet_GetLastError(void)
 
 void SDLNet_SetLastError(int err)
 {
-    #if defined(__OS2__) && !defined(__EMX__)
+    #if defined(SDLNET_AMIGAOS)
+    amiga_socket_errno = err;
+    #elif defined(__OS2__) && !defined(__EMX__)
     (void) err; /* FIXME: OS2 doesn't have a function to reset socket errno */
     #else
     errno = err;
@@ -115,7 +127,15 @@ const char * SDLCALL SDLNet_GetError(void)
 int  SDLNet_Init(void)
 {
     if ( !SDLNet_started ) {
-#ifdef __USE_W32_SOCKETS
+#ifdef SDLNET_AMIGAOS
+        SocketBase = OpenLibrary("bsdsocket.library", 4);
+        if (SocketBase == NULL) {
+            SDLNet_SetError("Couldn't open bsdsocket.library v4");
+            return -1;
+        }
+        amiga_socket_errno = 0;
+        SetErrnoPtr(&amiga_socket_errno, sizeof(amiga_socket_errno));
+#elif defined(__USE_W32_SOCKETS)
         /* Start up the windows networking */
         WORD version_wanted = MAKEWORD(1,1);
         WSADATA wsaData;
@@ -148,7 +168,15 @@ void SDLNet_Quit(void)
         return;
     }
     if ( --SDLNet_started == 0 ) {
-#ifdef __USE_W32_SOCKETS
+#if defined(WARPUP)
+        WOSNET_Quit();
+#endif
+#ifdef SDLNET_AMIGAOS
+        if (SocketBase != NULL) {
+            CloseLibrary(SocketBase);
+            SocketBase = NULL;
+        }
+#elif defined(__USE_W32_SOCKETS)
         /* Clean up windows networking */
         if ( WSACleanup() == SOCKET_ERROR ) {
             if ( WSAGetLastError() == WSAEINPROGRESS ) {
@@ -168,6 +196,62 @@ void SDLNet_Quit(void)
     }
 }
 
+#if defined(WARPUP)
+
+int SDLNet_ResolveHost(IPaddress *address, const char *host, Uint16 port)
+{
+    int retval = 0;
+
+    if ( host == NULL ) {
+        address->host = INADDR_ANY;
+    } else {
+        retval = WOSNET_FindHost(host, &address->host);
+    }
+    address->port = SDLNet_Read16(&port);
+    return(retval);
+}
+
+const char *SDLNet_ResolveIP(const IPaddress *ip)
+{
+    static char name[256];
+
+    if ( WOSNET_FindName(ip->host, name, sizeof(name)) < 0 ) {
+        const Uint8 *b = (const Uint8 *)&ip->host;
+
+        SDL_snprintf(name, sizeof(name), "%d.%d.%d.%d", b[0], b[1], b[2], b[3]);
+    }
+    return(name);
+}
+
+#define SDLNET_LISTSIZE 4096
+
+int SDLNet_GetLocalAddresses(IPaddress *addresses, int maxcount)
+{
+    char *data = (char *)SDL_malloc(SDLNET_LISTSIZE);
+    const int used = data ? WOSNET_ListAddresses(data, SDLNET_LISTSIZE) : 0;
+    int at = 0, count = 0;
+
+    while ( at + (int)sizeof(struct ifreq) <= used ) {
+        const struct ifreq *ifr = (const struct ifreq *)(data + at);
+        const int extra = (int)ifr->ifr_addr.sa_len - (int)sizeof(ifr->ifr_addr);
+
+        if ( ifr->ifr_addr.sa_family == AF_INET ) {
+            if ( count < maxcount ) {
+                const struct sockaddr_in *sock_addr = (const struct sockaddr_in *)&ifr->ifr_addr;
+
+                addresses[count].host = sock_addr->sin_addr.s_addr;
+                addresses[count].port = sock_addr->sin_port;
+            }
+            ++count;
+        }
+        at += (int)sizeof(*ifr) + SDL_max(extra, 0);
+    }
+    SDL_free(data);
+    return(count);
+}
+
+#else
+
 /* Resolve a host name and port to an IP address in network form */
 int SDLNet_ResolveHost(IPaddress *address, const char *host, Uint16 port)
 {
@@ -177,11 +261,11 @@ int SDLNet_ResolveHost(IPaddress *address, const char *host, Uint16 port)
     if ( host == NULL ) {
         address->host = INADDR_ANY;
     } else {
-        address->host = inet_addr(host);
+        address->host = inet_addr((void *)host);
         if ( address->host == INADDR_NONE ) {
             struct hostent *hp;
 
-            hp = gethostbyname(host);
+            hp = gethostbyname((void *)host);
             if ( hp ) {
                 SDL_memcpy(&address->host,hp->h_addr_list[0],hp->h_length);
             } else {
@@ -209,19 +293,27 @@ const char *SDLNet_ResolveIP(const IPaddress *ip)
     struct hostent *hp;
     struct in_addr in;
 
-    hp = gethostbyaddr((const char *)&ip->host, sizeof(ip->host), AF_INET);
+    hp = gethostbyaddr((void *)&ip->host, sizeof(ip->host), AF_INET);
     if ( hp != NULL ) {
-        return hp->h_name;
+        return (const char *)hp->h_name;
     }
 
+#ifdef SDLNET_AMIGAOS
+    (void)in;
+    return (const char *)Inet_NtoA(ip->host);
+#else
     in.s_addr = ip->host;
     return inet_ntoa(in);
+#endif
 }
 
 int SDLNet_GetLocalAddresses(IPaddress *addresses, int maxcount)
 {
     int count = 0;
-#ifdef SIOCGIFCONF
+#ifdef SDLNET_AMIGAOS
+    (void)addresses;
+    (void)maxcount;
+#elif defined(SIOCGIFCONF)
 /* Defined on Mac OS X */
 #ifndef _SIZEOF_ADDR_IFREQ
 #define _SIZEOF_ADDR_IFREQ sizeof
@@ -294,6 +386,8 @@ int SDLNet_GetLocalAddresses(IPaddress *addresses, int maxcount)
 #endif
     return count;
 }
+
+#endif
 
 /* function versions for binary compatibility */
 

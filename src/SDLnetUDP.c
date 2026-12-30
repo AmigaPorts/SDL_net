@@ -20,9 +20,12 @@
 */
 
 #include "SDLnetsys.h"
+#if defined(WARPUP)
+#include "SDLnet_wos_ppc.h"
+#endif
 #include "SDL_net.h"
 
-#if defined(__WIN32__) || defined(__WINRT__) || defined(__OS2__)
+#if defined(__WIN32__) || defined(__WINRT__) || defined(__OS2__) || defined(SDLNET_AMIGAOS)
 #define srandom srand
 #define random  rand
 #endif
@@ -35,6 +38,9 @@ struct UDP_channel {
 struct _UDPsocket {
     int ready;
     SOCKET channel;
+#if defined(WARPUP)
+    struct WOSNET_Socket *net;
+#endif
     IPaddress address;
 
     struct UDP_channel binding[SDLNET_MAX_UDPCHANNELS];
@@ -133,6 +139,34 @@ void SDLNet_FreePacketV(UDPpacket **packetV)
    we'll just have two completely different sections here.
 */
 
+#if defined(WARPUP)
+
+UDPsocket SDLNet_UDP_Open(Uint16 port)
+{
+    UDPsocket sock = (UDPsocket)SDL_malloc(sizeof(*sock));
+
+    if ( sock == NULL ) {
+        SDLNet_SetError("Out of memory");
+        return(NULL);
+    }
+    SDL_memset(sock, 0, sizeof(*sock));
+    sock->channel = INVALID_SOCKET;
+    sock->net = WOSNET_NewSocket(WOSNET_UDP);
+    if ( sock->net == NULL ) {
+        SDLNet_SetError("Out of memory");
+    } else {
+        sock->channel = WOSNET_OpenUDP(sock->net, SDLNet_Read16(&port),
+                                       &sock->address.host, &sock->address.port);
+    }
+    if ( sock->channel == INVALID_SOCKET ) {
+        SDLNet_UDP_Close(sock);
+        return(NULL);
+    }
+    return(sock);
+}
+
+#else
+
 /* Open a UDP network socket
    If 'port' is non-zero, the UDP socket is bound to a fixed local port.
 */
@@ -200,7 +234,7 @@ UDPsocket SDLNet_UDP_Open(Uint16 port)
     {
         struct ip_mreq  g;
 
-        g.imr_multiaddr.s_addr = inet_addr("224.0.0.1");
+        g.imr_multiaddr.s_addr = inet_addr((void *)"224.0.0.1");
         g.imr_interface.s_addr = INADDR_ANY;
         setsockopt(sock->channel, IPPROTO_IP, IP_ADD_MEMBERSHIP,
                (char*)&g, sizeof(g));
@@ -214,6 +248,8 @@ error_return:
     SDLNet_UDP_Close(sock);
     return(NULL);
 }
+
+#endif
 
 void SDLNet_UDP_SetPacketLoss(UDPsocket sock, int percent)
 {
@@ -324,6 +360,72 @@ IPaddress *SDLNet_UDP_GetPeerAddress(UDPsocket sock, int channel)
     return(address);
 }
 
+#if defined(WARPUP)
+
+#define SDLNET_BATCH    16
+
+static int SDLNet_UDP_Flush(UDPsocket sock, UDPpacket **owners, WOSNET_Datagram *batch, int count)
+{
+    int i, sent = 0;
+
+    if ( count > 0 ) {
+        WOSNET_SendUDP(sock->net, batch, count);
+        for ( i=0; i<count; ++i ) {
+            if ( batch[i].status >= 0 ) {
+                owners[i]->status = batch[i].status;
+                ++sent;
+            }
+        }
+    }
+    return(sent);
+}
+
+int SDLNet_UDP_SendV(UDPsocket sock, UDPpacket **packets, int npackets)
+{
+    WOSNET_Datagram batch[SDLNET_BATCH];
+    UDPpacket *owners[SDLNET_BATCH];
+    int numsent, count, i, j;
+
+    if ( sock == NULL ) {
+        SDLNet_SetError("Passed a NULL socket");
+        return(0);
+    }
+
+    numsent = 0;
+    count = 0;
+    for ( i=0; i<npackets; ++i ) {
+        UDPpacket *packet = packets[i];
+        const IPaddress *address = &packet->address;
+        int targets = 1;
+
+        if ( sock->packetloss && (random()%100) <= sock->packetloss ) {
+            packet->status = packet->len;
+            ++numsent;
+            continue;
+        }
+        if ( packet->channel >= 0 ) {
+            targets = sock->binding[packet->channel].numbound;
+            address = sock->binding[packet->channel].address;
+        }
+        for ( j=targets-1; j>=0; --j ) {
+            batch[count].data = packet->data;
+            batch[count].len = packet->len;
+            batch[count].host = address[j].host;
+            batch[count].port = address[j].port;
+            batch[count].status = -1;
+            owners[count] = packet;
+            if ( ++count == SDLNET_BATCH ) {
+                numsent += SDLNet_UDP_Flush(sock, owners, batch, count);
+                count = 0;
+            }
+        }
+    }
+    numsent += SDLNet_UDP_Flush(sock, owners, batch, count);
+    return(numsent);
+}
+
+#else
+
 /* Send a vector of packets to the channels specified within the packet.
    If the channel specified in the packet is -1, the packet will be sent to
    the address in the 'address' member of the packet.
@@ -404,12 +506,56 @@ int SDLNet_UDP_SendV(UDPsocket sock, UDPpacket **packets, int npackets)
     return(numsent);
 }
 
+#endif
+
 int SDLNet_UDP_Send(UDPsocket sock, int channel, UDPpacket *packet)
 {
     /* This is silly, but... */
     packet->channel = channel;
     return(SDLNet_UDP_SendV(sock, &packet, 1));
 }
+
+#if defined(WARPUP)
+
+int SDLNet_UDP_RecvV(UDPsocket sock, UDPpacket **packets)
+{
+    SDL_bool asked = SDL_FALSE;
+    int numrecv = 0, i, j;
+
+    if ( sock == NULL ) {
+        return(0);
+    }
+
+    while ( packets[numrecv] && WOSNET_WaitingPacket(sock->net, &asked) ) {
+        UDPpacket *packet = packets[numrecv];
+
+        packet->status = WOSNET_TakePacket(sock->net, packet->data, packet->maxlen,
+                                           &packet->address.host, &packet->address.port);
+        packet->len = (packet->status >= 0) ? packet->status : 0;
+        if ( packet->status < 0 ) {
+            continue;
+        }
+        packet->channel = -1;
+        for ( i=(SDLNET_MAX_UDPCHANNELS-1); i>=0 && packet->channel < 0; --i ) {
+            const struct UDP_channel *binding = &sock->binding[i];
+
+            for ( j=binding->numbound-1; j>=0; --j ) {
+                if ( (packet->address.host == binding->address[j].host) &&
+                     (packet->address.port == binding->address[j].port) ) {
+                    packet->channel = i;
+                    break;
+                }
+            }
+        }
+        ++numrecv;
+    }
+
+    sock->ready = 0;
+
+    return(numrecv);
+}
+
+#else
 
 /* Returns true if a socket is has data available for reading right now */
 static int SocketReady(SOCKET sock)
@@ -431,7 +577,11 @@ static int SocketReady(SOCKET sock)
         tv.tv_usec = 0;
 
         /* Look! */
+        #ifdef SDLNET_AMIGAOS
+        retval = WaitSelect(sock+1, &mask, NULL, NULL, &tv, NULL);
+#else
         retval = select(sock+1, &mask, NULL, NULL, &tv);
+#endif
     } while ( SDLNet_GetLastError() == EINTR );
 
     return(retval == 1);
@@ -501,6 +651,8 @@ foundit:
     return(numrecv);
 }
 
+#endif
+
 /* Receive a single packet from the UDP socket.
    The returned packet contains the source address and the channel it arrived
    on.  If it did not arrive on a bound channel, then the channel will be set
@@ -518,6 +670,18 @@ int SDLNet_UDP_Recv(UDPsocket sock, UDPpacket *packet)
     return(SDLNet_UDP_RecvV(sock, packets));
 }
 
+#if defined(WARPUP)
+
+void SDLNet_UDP_Close(UDPsocket sock)
+{
+    if ( sock != NULL ) {
+        WOSNET_FreeSocket(sock->net);
+        SDL_free(sock);
+    }
+}
+
+#else
+
 /* Close a UDP network socket */
 void SDLNet_UDP_Close(UDPsocket sock)
 {
@@ -528,3 +692,5 @@ void SDLNet_UDP_Close(UDPsocket sock)
         SDL_free(sock);
     }
 }
+
+#endif

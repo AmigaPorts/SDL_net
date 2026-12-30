@@ -35,7 +35,24 @@
 #endif
 
 /* Include system network headers */
-#if defined(__WIN32__) || defined(WIN32)
+#if (defined(__AMIGA__) || defined(SDLNET_AMIGAOS)) && !defined(WARPUP)
+#define SDLNET_AMIGAOS 1
+/* Avoid duplicate/host CRT network declarations when including bsdsocket. */
+#ifndef __NO_NET_API
+#define __NO_NET_API 1
+#endif
+#include <exec/types.h>
+#include <exec/libraries.h>
+#include <proto/exec.h>
+#include <proto/bsdsocket.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <netdb.h>
+#elif defined(__WIN32__) || defined(WIN32)
 #define __USE_W32_SOCKETS
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -64,7 +81,7 @@
 #include <net/if.h>
 #endif
 #include <netdb.h>
-#endif /* WIN32 */
+#endif /* platform network headers */
 
 #ifdef __PSP__
 #include <sys/select.h> /* for FD_SET, etc */
@@ -81,11 +98,13 @@ typedef Uint32 socklen_t;
 
 /* System-dependent definitions */
 #ifndef __USE_W32_SOCKETS
-#ifdef __OS2__
+#if defined(SDLNET_AMIGAOS)
+#define closesocket     CloseSocket
+#elif defined(__OS2__)
 #define closesocket     soclose
-#else  /* !__OS2__ */
-#define closesocket close
-#endif /* __OS2__ */
+#else  /* !AmigaOS && !OS2 */
+#define closesocket     close
+#endif
 #define SOCKET  int
 #define INVALID_SOCKET  -1
 #define SOCKET_ERROR    -1
