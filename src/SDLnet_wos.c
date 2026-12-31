@@ -123,7 +123,9 @@ SDL_bool WOSNET_HasEvents(void)
 
 SDL_bool WOSNET_MustFetch(void)
 {
-    if ((SetSignalPPC(0, net.mask) & net.mask) || (net.events && SDL_GetTicks() - last_look >= WOSNET_LOOK_EVERY)) {
+    /* Some socket stacks accept FIOASYNC without forwarding every
+       readiness signal to the PPC task. Check both modes periodically. */
+    if ((SetSignalPPC(0, net.mask) & net.mask) || SDL_GetTicks() - last_look >= WOSNET_LOOK_EVERY) {
         must_fetch = SDL_TRUE;
     }
     return must_fetch;
@@ -155,13 +157,11 @@ int WOSNET_Fetch(Uint32 wait)
 
 void WOSNET_WaitEvent(Uint32 ms)
 {
-    ms = SDL_min(ms, WOSNET_WAIT_MOST);
-    if (net.events) {
-        const Uint32 used = SDL_GetTicks() - last_look;
-        const Uint32 left = (used < WOSNET_LOOK_EVERY) ? (WOSNET_LOOK_EVERY - used) : 1;
+    const Uint32 used = SDL_GetTicks() - last_look;
+    const Uint32 left = (used < WOSNET_LOOK_EVERY) ? (WOSNET_LOOK_EVERY - used) : 1;
 
-        ms = SDL_min(ms, left);
-    }
+    ms = SDL_min(ms, WOSNET_WAIT_MOST);
+    ms = SDL_min(ms, left);
     if (WaitTime(net.mask, ms * 1000) & net.mask) {
         must_fetch = SDL_TRUE;
     }
