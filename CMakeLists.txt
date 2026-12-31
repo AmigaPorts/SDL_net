@@ -105,6 +105,11 @@ target_compile_definitions(SDL2_net PRIVATE
     SDL_BUILD_MICRO_VERSION=${MICRO_VERSION}
 )
 target_link_libraries(SDL2_net PRIVATE $<BUILD_INTERFACE:${sdl2_target_name}>)
+if(CMAKE_SYSTEM_NAME STREQUAL "AmigaOS4" OR
+   (CMAKE_SYSTEM_NAME STREQUAL "AmigaOS" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(ppc|powerpc)"))
+    target_compile_definitions(SDL2_net PRIVATE __USE_INLINE__)
+    target_link_libraries(SDL2_net PRIVATE auto)
+endif()
 if(WIN32)
     if (MSVC)
         target_compile_options(SDL2_net PRIVATE /W3 /wd4244)

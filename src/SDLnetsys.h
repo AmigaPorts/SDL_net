@@ -44,7 +44,11 @@
 #include <exec/types.h>
 #include <exec/libraries.h>
 #include <proto/exec.h>
+#ifdef __MORPHOS__
+#include <proto/socket.h>
+#else
 #include <proto/bsdsocket.h>
+#endif
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
@@ -87,7 +91,9 @@
 #include <sys/select.h> /* for FD_SET, etc */
 #endif
 
-#if defined(__OS2__) && !(defined(__INNOTEK_LIBC__) || defined(__KLIBC__))
+#if defined(__MORPHOS__) && defined(SDLNET_AMIGAOS)
+typedef LONG socklen_t;
+#elif defined(__OS2__) && !(defined(__INNOTEK_LIBC__) || defined(__KLIBC__))
 typedef int socklen_t;
 #elif defined(__USE_W32_SOCKETS) && !defined(IP_MSFILTER_SIZE)
 typedef int socklen_t;
